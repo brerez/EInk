@@ -1,6 +1,7 @@
 const express = require('express');
 const axios = require('axios');
 const { createCanvas } = require('canvas');
+require('dotenv').config();
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -29,6 +30,40 @@ async function fetchWeather(latitude = 50.0833, longitude = 14.4167) {
   } catch (error) {
     console.error('Weather API error:', error.message);
     return null;
+  }
+}
+
+// Function to fetch tram departures from Golemio API
+async function fetchTramDepartures(stopId) {
+  try {
+    const res = await axios.get(`https://api.golemio.cz/v2/pid/departureboards?ids=${stopId}&limit=5`, {
+      headers: { 'x-access-token': process.env.GOLEMIO_API_KEY }
+    });
+    const deps = res.data.departures || res.data || [];
+    const d = Array.isArray(deps) ? deps : (deps.stops || deps);
+    return d.map(dep => {
+      let timeText = '--:--';
+      const ts = dep.departure_timestamp?.predicted || dep.departure_timestamp?.scheduled;
+      if (ts) {
+        const date = new Date(ts);
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'Europe/Prague', hour: 'numeric', minute: 'numeric', hour12: false
+        }).formatToParts(date);
+        let hh = '00', mm = '00';
+        parts.forEach(({ type, value }) => {
+            if (type === 'hour') hh = value.padStart(2, '0');
+            if (type === 'minute') mm = value.padStart(2, '0');
+        });
+        timeText = `${hh === '24' ? '00' : hh}:${mm}`;
+      }
+      return {
+        line: dep.route?.short_name || '?',
+        time: timeText
+      };
+    });
+  } catch (error) {
+    console.error('Tram API error:', error.message);
+    return [];
   }
 }
 
@@ -135,7 +170,7 @@ async function generateDisplayImage(width, height, data, weather) {
     if (isNight) {
       drawNightScene(ctx, 15, 245, width - 30, 225);
     } else {
-      drawTramsSection(ctx, 15, 245, width - 30, 225);
+      await drawTramsSection(ctx, 15, 245, width - 30, 225);
     }
 
     return canvas.toBuffer('image/png', {
@@ -202,7 +237,7 @@ function drawWeatherIcon(ctx, x, y, code) {
   ctx.restore();
 }
 
-function drawTramsSection(ctx, x, y, width, height) {
+async function drawTramsSection(ctx, x, y, width, height) {
   ctx.save();
   ctx.fillStyle = '#ffffff'; // White
   roundRect(ctx, x, y, width, height, 10, true, false);
@@ -210,37 +245,30 @@ function drawTramsSection(ctx, x, y, width, height) {
   ctx.lineWidth = 2;
   ctx.strokeRect(x, y, width, height);
 
-  const colWidth = width / 2;
-  const { hour, minute } = getPragueTime();
-  
-  // Helper to format future time
-  const formatTime = (h, m) => {
-    let hh = h;
-    let mm = m;
-    while (mm >= 60) {
-      hh = (hh + 1) % 24;
-      mm -= 60;
-    }
-    return `${hh.toString().padStart(2, '0')}:${mm.toString().padStart(2, '0')}`;
-  };
-  
-  // Station 1: Hradčanská
-  drawStation(ctx, x, y + 15, colWidth, 'Hradčanská', '->', [
-    { line: '25', dest: 'Bílá Hora', time: formatTime(hour, minute + 2) },
-    { line: '1', dest: 'Petřiny', time: formatTime(hour, minute + 5) },
-    { line: '18', dest: 'Nádraží Podbaba', time: formatTime(hour, minute + 12) },
-    { line: '2', dest: 'Sídliště Petřiny', time: formatTime(hour, minute + 15) },
-    { line: '25', dest: 'Bílá Hora', time: formatTime(hour, minute + 22) }
-  ]);
+  const colWidth = width / 3;
 
-  // Station 2: Dejvická
-  drawStation(ctx, x + colWidth, y + 15, colWidth, 'Dejvická', '<-', [
-    { line: '26', dest: 'Divoká Šárka', time: formatTime(hour, minute + 4) },
-    { line: '8', dest: 'Nádraží Podbaba', time: formatTime(hour, minute + 7) },
-    { line: '20', dest: 'Sídliště Barrandov', time: formatTime(hour, minute + 9) },
-    { line: '26', dest: 'Divoká Šárka', time: formatTime(hour, minute + 14) },
-    { line: '8', dest: 'Nádraží Podbaba', time: formatTime(hour, minute + 17) }
-  ]);
+  // Fetch real data
+  const depsKam8 = await fetchTramDepartures('U231Z1P');
+  const depsKamHrad = await fetchTramDepartures('U231Z2P');
+  const depsVele = await fetchTramDepartures('U841Z1P');
+
+  // Station 1: Kamenická (Prague 8)
+  drawStation(ctx, x, y + 15, colWidth, 'KAMENICKÁ', '➔ PRAGUE 8', depsKam8);
+
+  // Station 2: Kamenická (Hradčanská)
+  drawStation(ctx, x + colWidth, y + 15, colWidth, 'KAMENICKÁ', '➔ HRADČANSKÁ', depsKamHrad);
+
+  // Station 3: Veletržní palác
+  drawStation(ctx, x + colWidth * 2, y + 15, colWidth, 'VELETRŽNÍ P.', '➔ CITY CENTER', depsVele);
+
+  // Draw dividers
+  ctx.beginPath();
+  ctx.moveTo(x + colWidth, y);
+  ctx.lineTo(x + colWidth, y + height);
+  ctx.moveTo(x + colWidth * 2, y);
+  ctx.lineTo(x + colWidth * 2, y + height);
+  ctx.stroke();
+
   ctx.restore();
 }
 
@@ -284,53 +312,46 @@ function drawNightScene(ctx, x, y, width, height) {
   ctx.restore();
 }
 
-function drawStation(ctx, x, y, width, name, arrow, departures) {
+function drawStation(ctx, x, y, width, stationName, direction, departures) {
   // Tram icon next to station name
   ctx.fillStyle = '#FF0000'; // Red
-  roundRect(ctx, x + 20, y + 5, 25, 18, 3, true, false);
+  roundRect(ctx, x + 10, y + 5, 25, 18, 3, true, false);
   ctx.fillStyle = '#ffffff'; // White
-  ctx.fillRect(x + 22, y + 7, 21, 6);
+  ctx.fillRect(x + 12, y + 7, 21, 6);
   
+  // Station Name (Line 1)
   ctx.fillStyle = '#000000'; // Black
-  ctx.font = 'bold 22px Arial';
+  ctx.font = 'bold 12px Arial';
   ctx.textAlign = 'left';
-  ctx.fillText(name, x + 55, y + 22);
+  ctx.fillText(stationName, x + 40, y + 12);
+  
+  // Direction (Line 2)
+  ctx.font = 'bold 15px Arial';
+  ctx.fillText(direction, x + 40, y + 28);
   
   ctx.lineWidth = 1;
   ctx.strokeStyle = '#000000'; // Black
   ctx.beginPath();
-  ctx.moveTo(x + 20, y + 30);
-  ctx.lineTo(x + width - 20, y + 30);
+  ctx.moveTo(x + 10, y + 36);
+  ctx.lineTo(x + width - 10, y + 36);
   ctx.stroke();
 
   departures.forEach((dep, i) => {
-    const rowY = y + 42 + i * 32;
+    const rowY = y + 45 + i * 32;
     
     // Line number box - ALWAYS BLACK
     ctx.fillStyle = '#000000';
-    roundRect(ctx, x + 20, rowY, 40, 26, 5, true, false);
+    roundRect(ctx, x + 10, rowY, 35, 26, 5, true, false);
     ctx.fillStyle = '#ffffff'; // White text
     ctx.font = 'bold 16px Arial';
     ctx.textAlign = 'center';
-    ctx.fillText(dep.line, x + 40, rowY + 19);
-    
-    // Direction arrow icon
-    ctx.fillStyle = '#000000'; // Black
-    ctx.textAlign = 'left';
-    ctx.font = '12px Arial';
-    const arrowIcon = arrow === '->' ? '▶' : '◀';
-    ctx.fillText(arrowIcon, x + 66, rowY + 18);
-    
-    // Destination
-    ctx.fillStyle = '#000000'; // Black
-    ctx.font = '16px Arial';
-    const dest = dep.dest.length > 20 ? dep.dest.substring(0, 18) + '..' : dep.dest;
-    ctx.fillText(dest, x + 82, rowY + 19);
+    ctx.fillText(dep.line, x + 27, rowY + 19);
     
     // Time
-    ctx.font = 'bold 16px Arial';
+    ctx.fillStyle = '#000000'; // Black
+    ctx.font = 'bold 18px Arial';
     ctx.textAlign = 'right';
-    ctx.fillText(dep.time, x + width - 20, rowY + 19);
+    ctx.fillText(dep.time, x + width - 10, rowY + 20);
   });
 }
 
