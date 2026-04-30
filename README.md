@@ -5,7 +5,7 @@ This repository contains a full-stack solution for a low-power E-Ink information
 ## 📁 Repository Structure
 
 - **[EInkClient](./EInkClient)**: The ESP32-S3 firmware. It manages WiFi connectivity, fetches processed images, handles deep sleep, and reports battery telemetry.
-- **[EInkServer](./EInkServer)**: *(Coming Soon)* The PHP-based web server that processes data (weather, transport, etc.) and generates the 4-color PNG images optimized for the display.
+- **[EInkServer](./EInkServer)**: A Node.js and Express web server that processes data (weather, transport, etc.) and generates the 4-color PNG images optimized for the display.
 
 ## 🔄 How it Works
 
